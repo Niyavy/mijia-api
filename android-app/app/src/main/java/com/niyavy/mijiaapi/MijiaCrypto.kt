@@ -2,20 +2,20 @@ package com.niyavy.mijiaapi
 
 import android.util.Base64
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
-import kotlin.math.max
 
 object MijiaCrypto {
     private val random = SecureRandom()
 
     fun nonce(): String {
-        val bytes = ByteArray(12)
-        random.nextBytes(bytes)
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val result = ByteArray(12)
+        random.nextBytes(result, 0, 8)
+        val minutes = System.currentTimeMillis() / 60000L
+        ByteBuffer.wrap(result, 8, 4).putInt(minutes.toInt())
+        return Base64.encodeToString(result, Base64.NO_WRAP)
     }
 
     fun signedNonce(ssecurity: String, nonce: String): String {
@@ -31,8 +31,7 @@ object MijiaCrypto {
             params.forEach { (key, value) -> append('&').append(key).append('=').append(value) }
             append('&').append(signed)
         }
-        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray())
-        return Base64.encodeToString(digest, Base64.NO_WRAP)
+        return Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest(input.toByteArray()), Base64.NO_WRAP)
     }
 
     fun encryptedParams(uri: String, dataJson: String, ssecurity: String): Pair<LinkedHashMap<String, String>, String> {
@@ -48,19 +47,13 @@ object MijiaCrypto {
         return encrypted to nonce
     }
 
-    fun decrypt(ssecurity: String, nonce: String, payload: String): String {
-        val signed = signedNonce(ssecurity, nonce)
-        return String(rc4Bytes(signed, Base64.decode(payload, Base64.DEFAULT)), Charsets.UTF_8)
-    }
+    fun decrypt(ssecurity: String, nonce: String, payload: String): String =
+        String(rc4Bytes(signedNonce(ssecurity, nonce), Base64.decode(payload, Base64.DEFAULT)), Charsets.UTF_8)
 
-    private fun key(password: String): ByteArray = Base64.decode(password, Base64.DEFAULT)
-
-    private fun rc4(password: String, payload: String): String =
-        Base64.encodeToString(rc4Bytes(password, payload.toByteArray()), Base64.NO_WRAP)
-
+    private fun rc4(password: String, payload: String): String = Base64.encodeToString(rc4Bytes(password, payload.toByteArray()), Base64.NO_WRAP)
     private fun rc4Bytes(password: String, input: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("RC4")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key(password), "RC4"))
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(Base64.decode(password, Base64.DEFAULT), "RC4"))
         cipher.update(ByteArray(1024))
         return cipher.doFinal(input)
     }
