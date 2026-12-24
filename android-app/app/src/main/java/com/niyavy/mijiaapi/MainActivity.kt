@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -28,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +58,7 @@ private fun MijiaApp(api: MijiaApi, login: MijiaLogin) {
     var scenes by remember { mutableStateOf<List<MijiaScene>>(emptyList()) }
     var selected by remember { mutableStateOf<MijiaDevice?>(null) }
     var selectedSpec by remember { mutableStateOf<MijiaSpec?>(null) }
-    var qrUrl by remember { mutableStateOf("") }
+    var qrContent by remember { mutableStateOf("") }
     var message by remember { mutableStateOf(if (api.isLoggedIn()) "已保存米家认证" else "请先完成米家扫码登录") }
     var loading by remember { mutableStateOf(false) }
     fun run(block: suspend () -> Unit) {
@@ -76,13 +79,19 @@ private fun MijiaApp(api: MijiaApi, login: MijiaLogin) {
             Text("米家 API", style = MaterialTheme.typography.headlineMedium)
             Text(message, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !loading && !api.isLoggedIn(), onClick = { run { val data = login.prepareQr(); qrUrl = data.optString("qr").ifBlank { data.optString("loginUrl") }; message = "二维码已准备，请打开链接并扫码" } }) { Text("准备扫码登录") }
+                Button(enabled = !loading && !api.isLoggedIn(), onClick = { run { val data = login.prepareQr(); qrContent = data.optString("qrContent").ifBlank { data.optString("loginUrl") }; message = "请把下方二维码对准米家 App 扫描" } }) { Text("生成二维码") }
                 OutlinedButton(enabled = !loading && login.pendingLogin() != null, onClick = { run { login.completePending(); message = "扫码登录成功" } }) { Text("我已扫码") }
-                if (qrUrl.isNotBlank()) OutlinedButton(onClick = { (context as? MainActivity)?.openUrl(qrUrl) }) { Text("打开二维码") }
+            }
+            if (qrContent.isNotBlank()) {
+                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("请使用米家 App 扫描此二维码，不要用系统相机扫码")
+                    Image(bitmap = makeQrBitmap(qrContent).asImageBitmap(), contentDescription = "米家登录二维码", modifier = Modifier.size(260.dp))
+                    Text("二维码内容已绑定当前登录会话，过期后请重新生成。", style = MaterialTheme.typography.bodySmall)
+                } }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !loading && api.isLoggedIn(), onClick = { run { val hs = api.homes(); val ds = api.devices(); val ss = hs.flatMap { api.scenes(it.id) }; homes = hs; devices = ds; scenes = ss; message = "同步完成" } }) { Text(if (loading) "同步中" else "同步家庭设备") }
-                OutlinedButton(onClick = { api.clearAuth(); homes = emptyList(); devices = emptyList(); scenes = emptyList(); selected = null; selectedSpec = null; message = "已清除认证" }) { Text("退出") }
+                OutlinedButton(onClick = { api.clearAuth(); homes = emptyList(); devices = emptyList(); scenes = emptyList(); selected = null; selectedSpec = null; qrContent = ""; message = "已清除认证" }) { Text("退出") }
             }
             if (selected != null && selectedSpec != null) {
                 DeviceDetail(api, selected!!, selectedSpec!!, loading, ::run, { selected = null; selectedSpec = null })
