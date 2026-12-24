@@ -7,6 +7,9 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -43,11 +46,34 @@ class MijiaLogin(context: Context) {
         return "Android-15-11.0.701-Xiaomi-23046RP50C-OS2.0.212.0.VMYCNXM-$id1-CN-$id3-$id2-SmartHome-MI_APP_STORE-$id1|$id4|${passO()}-64"
     }
 
+    // Equivalent to Python's parse.parse_qs(...), followed by parse.urlencode(...).
+    // Xiaomi's login endpoint is sensitive to the exact encoding of callback and sign values.
+    private fun rebuildQuery(location: String, extra: Map<String, String>): String {
+        val query = location.substringAfter('?', "").substringBefore('#')
+        val values = linkedMapOf<String, String>()
+        query.split('&').forEach { part ->
+            if (part.isBlank()) return@forEach
+            val key = URLDecoder.decode(part.substringBefore('='), StandardCharsets.UTF_8.name())
+            val raw = part.substringAfter('=', "")
+            values[key] = URLDecoder.decode(raw, StandardCharsets.UTF_8.name())
+        }
+        values.putAll(extra)
+        return values.entries.joinToString("&") { (key, value) ->
+            "${URLEncoder.encode(key, StandardCharsets.UTF_8.name())}=${URLEncoder.encode(value, StandardCharsets.UTF_8.name())}"
+        }
+    }
+
     fun prepareQr(): JSONObject {
         cookies.clear()
-        val ua = userAgent(); val locale = "zh_CN"
+        val ua = userAgent()
+        val locale = "zh_CN"
         val serviceUrl = "https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=mijia&_locale=$locale"
-        val serviceRequest = Request.Builder().url(serviceUrl).header("User-Agent", ua).header("Cookie", "deviceId=${deviceId()};pass_o=${passO()};uLocale=$locale;").build()
+        val serviceRequest = Request.Builder().url(serviceUrl)
+            .header("User-Agent", ua)
+            .header("Accept-Encoding", "gzip")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Cookie", "deviceId=${deviceId()};pass_o=${passO()};uLocale=$locale;")
+            .build()
         val serviceText = http.newCall(serviceRequest).execute().use { response ->
             if (!response.isSuccessful) error("登录服务 HTTP ${response.code}")
             response.body?.string() ?: error("登录服务无响应")
@@ -55,16 +81,27 @@ class MijiaLogin(context: Context) {
         val service = JSONObject(serviceText)
         val location = service.optString("location").orEmpty()
         require(location.isNotBlank()) { service.optString("desc").orEmpty().ifBlank { "无法取得登录地址" } }
-        val params = location.substringAfter("?", "").split("&").filter { it.contains("=") }.joinToString("&")
-        val qrUrl = "https://account.xiaomi.com/longPolling/loginUrl?$params&theme=&bizDeviceType=&_hasLogo=false&_qrsize=240&_dc=${System.currentTimeMillis()}"
-        val qrText = http.newCall(Request.Builder().url(qrUrl).header("User-Agent", ua).build()).execute().use { response ->
+
+        // Do not concatenate the raw query. Decode and re-encode it exactly like mijiaAPI.
+        val qrQuery = rebuildQuery(
+            location,
+            mapOf(
+                "theme" to "",
+                "bizDeviceType" to "",
+                "_hasLogo" to "false",
+                "_qrsize" to "240",
+                "_dc" to System.currentTimeMillis().toString()
+            )
+        )
+        val qrEndpoint = "https://account.xiaomi.com/longPolling/loginUrl?$qrQuery"
+        val qrText = http.newCall(Request.Builder().url(qrEndpoint).header("User-Agent", ua).build()).execute().use { response ->
             if (!response.isSuccessful) error("二维码服务 HTTP ${response.code}")
             response.body?.string() ?: error("二维码服务无响应")
         }.replace("&&&START&&&", "")
         val result = JSONObject(qrText)
         val loginUrl = result.optString("loginUrl").orEmpty()
         require(loginUrl.isNotBlank()) { "二维码登录链接为空" }
-        result.put("loginUrl", loginUrl); result.put("qrContent", loginUrl)
+        result.put("qrContent", loginUrl)
         prefs.edit().putString("pending_login", result.toString()).putString("login_ua", ua).apply()
         return result
     }
