@@ -66,13 +66,17 @@ private fun MijiaApp(api: MijiaApi, login: MijiaLogin) {
             finally { loading = false }
         }
     }
-    fun loadDevice(device: MijiaDevice) { selected = device; if (device.specType.isNullOrBlank()) message = "该设备没有可用 MIoT 规格" else run { selectedSpec = withContext(Dispatchers.IO) { api.spec(device.specType) } } }
+    fun loadDevice(device: MijiaDevice) {
+        selected = device
+        if (device.specType.isNullOrBlank()) message = "该设备没有可用 MIoT 规格"
+        else run { selectedSpec = api.spec(device.specType) }
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("米家 API", style = MaterialTheme.typography.headlineMedium)
             Text(message, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !loading && !api.isLoggedIn(), onClick = { run { val data = login.prepareQr(); qrUrl = data.optString("loginUrl"); message = "二维码已准备，请打开链接并扫码" } }) { Text("准备扫码登录") }
+                Button(enabled = !loading && !api.isLoggedIn(), onClick = { run { val data = login.prepareQr(); qrUrl = data.optString("qr").ifBlank { data.optString("loginUrl") }; message = "二维码已准备，请打开链接并扫码" } }) { Text("准备扫码登录") }
                 OutlinedButton(enabled = !loading && login.pendingLogin() != null, onClick = { run { login.completePending(); message = "扫码登录成功" } }) { Text("我已扫码") }
                 if (qrUrl.isNotBlank()) OutlinedButton(onClick = { (context as? MainActivity)?.openUrl(qrUrl) }) { Text("打开二维码") }
             }
