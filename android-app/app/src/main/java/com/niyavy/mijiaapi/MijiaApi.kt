@@ -52,6 +52,18 @@ class MijiaApi(context: Context) {
         return (0 until array.length()).map { i -> val s = array.getJSONObject(i); MijiaScene(s.optString("scene_id"), s.optString("name"), homeId) }
     }
     fun runScene(scene: MijiaScene): Any = requestObject("/appgateway/miot/appsceneservice/AppSceneService/NewRunScene", JSONObject().apply { put("scene_id", scene.id); put("scene_type", 2); put("phone_id", "null"); put("home_id", scene.homeId); put("owner_uid", auth("userId").toLongOrNull() ?: 0L) })
+    fun spec(specType: String): MijiaSpec {
+        val text = client.newCall(Request.Builder().url("https://miot-spec.org/miot-spec-v2/instance?type=${java.net.URLEncoder.encode(specType, "UTF-8")}").build()).execute().use { it.body?.string() ?: error("设备规格无响应") }
+        val root = JSONObject(text); val props = mutableListOf<MijiaSpecProperty>(); val acts = mutableListOf<MijiaSpecAction>()
+        val services = root.optJSONArray("services") ?: JSONArray()
+        for (i in 0 until services.length()) {
+            val service = services.getJSONObject(i); val siid = service.optInt("iid"); if (service.optString("type").contains("device-information")) continue
+            val properties = service.optJSONArray("properties") ?: JSONArray()
+            for (j in 0 until properties.length()) { val p = properties.getJSONObject(j); val access = p.optJSONArray("access")?.toString() ?: ""; val format = p.optString("format"); val range = p.optJSONArray("value-range")?.let { a -> (0 until a.length()).map { a.optDouble(it) } } ?: emptyList(); props += MijiaSpecProperty(p.optString("type").substringAfterLast(":"), p.optString("description"), format, access, siid, p.optInt("iid"), range) }
+            val actions = service.optJSONArray("actions") ?: JSONArray(); for (j in 0 until actions.length()) { val a = actions.getJSONObject(j); acts += MijiaSpecAction(a.optString("type").substringAfterLast(":"), a.optString("description"), siid, a.optInt("iid")) }
+        }
+        return MijiaSpec(root.optString("description"), props, acts)
+    }
     fun getProperty(did: String, siid: Int, piid: Int): JSONObject = requestArray("/miotspec/prop/get", JSONObject().apply { put("params", JSONArray().put(JSONObject().apply { put("did", did); put("siid", siid); put("piid", piid) })); put("datasource", 1) }).optJSONObject(0) ?: JSONObject()
     fun setProperty(did: String, siid: Int, piid: Int, value: Any): JSONObject = requestArray("/miotspec/prop/set", JSONObject().apply { put("params", JSONArray().put(JSONObject().apply { put("did", did); put("siid", siid); put("piid", piid); put("value", value) })) }).optJSONObject(0) ?: JSONObject()
     fun runAction(did: String, siid: Int, aiid: Int, value: JSONArray? = null): JSONObject = requestObject("/miotspec/action", JSONObject().apply { put("params", JSONObject().apply { put("did", did); put("siid", siid); put("aiid", aiid); if (value != null) put("value", value) }) })
