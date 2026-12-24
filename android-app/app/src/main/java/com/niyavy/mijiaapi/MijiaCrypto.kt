@@ -12,9 +12,10 @@ object MijiaCrypto {
 
     fun nonce(): String {
         val result = ByteArray(12)
-        random.nextBytes(result, 0, 8)
-        val minutes = System.currentTimeMillis() / 60000L
-        ByteBuffer.wrap(result, 8, 4).putInt(minutes.toInt())
+        val first = ByteArray(8)
+        random.nextBytes(first)
+        System.arraycopy(first, 0, result, 0, 8)
+        ByteBuffer.wrap(result, 8, 4).putInt((System.currentTimeMillis() / 60000L).toInt())
         return Base64.encodeToString(result, Base64.NO_WRAP)
     }
 
