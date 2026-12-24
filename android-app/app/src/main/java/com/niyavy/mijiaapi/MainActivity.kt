@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 class MainActivity : ComponentActivity() {
@@ -37,14 +38,12 @@ class MainActivity : ComponentActivity() {
         login = MijiaLogin(this)
         setContent { MijiaApp(api, login) }
     }
-
-    fun openUrl(url: String) {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }
+    fun openUrl(url: String) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
 }
 
 @Composable
 private fun MijiaApp(api: MijiaApi, login: MijiaLogin) {
+    val context = LocalContext.current
     var homes by remember { mutableStateOf<List<MijiaHome>>(emptyList()) }
     var devices by remember { mutableStateOf<List<MijiaDevice>>(emptyList()) }
     var scenes by remember { mutableStateOf<List<MijiaScene>>(emptyList()) }
@@ -65,7 +64,7 @@ private fun MijiaApp(api: MijiaApi, login: MijiaLogin) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !loading && !api.isLoggedIn(), onClick = { run { val data = login.prepareQr(); qrUrl = data.optString("loginUrl"); message = "二维码已准备，请打开链接并使用米家 App 扫码" } }) { Text("准备扫码登录") }
                 OutlinedButton(enabled = !loading && login.pendingLogin() != null, onClick = { run { login.completePending(); message = "扫码登录成功" } }) { Text("我已扫码") }
-                if (qrUrl.isNotBlank()) OutlinedButton(onClick = { (androidx.compose.ui.platform.LocalContext.current as? MainActivity)?.openUrl(qrUrl) }) { Text("打开二维码") }
+                if (qrUrl.isNotBlank()) OutlinedButton(onClick = { (context as? MainActivity)?.openUrl(qrUrl) }) { Text("打开二维码") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !loading && api.isLoggedIn(), onClick = { run { homes = api.homes(); devices = api.devices(); scenes = homes.flatMap { api.scenes(it.id) }; message = "同步完成" } }) { Text(if (loading) "同步中" else "同步家庭设备") }
