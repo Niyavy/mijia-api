@@ -8,16 +8,30 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 class MijiaLogin(context: Context) {
     private val api = MijiaApi(context)
     private val prefs = context.getSharedPreferences("mijia_auth", Context.MODE_PRIVATE)
-    private val cookies = mutableMapOf<String, List<Cookie>>()
-    private val http = OkHttpClient.Builder().cookieJar(object : CookieJar {
-        override fun saveFromResponse(url: HttpUrl, list: List<Cookie>) { cookies[url.host] = list }
-        override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies[url.host].orEmpty()
-    }).build()
+    private val cookies = mutableMapOf<String, MutableList<Cookie>>()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .cookieJar(object : CookieJar {
+            override fun saveFromResponse(url: HttpUrl, list: List<Cookie>) {
+                val bucket = cookies.getOrPut(url.host) { mutableListOf() }
+                list.forEach { cookie ->
+                    bucket.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
+                    bucket += cookie
+                }
+            }
+            override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies.values.flatten().filter { it.matches(url) }
+        }).build()
 
     private fun passO(): String = prefs.getString("pass_o", null) ?: (1..16).map { "0123456789abcdef"[Random.nextInt(16)] }.joinToString("").also { prefs.edit().putString("pass_o", it).apply() }
     private fun deviceId(): String = prefs.getString("deviceId", null) ?: UUID.randomUUID().toString().replace("-", "").take(16).also { prefs.edit().putString("deviceId", it).apply() }
@@ -30,16 +44,23 @@ class MijiaLogin(context: Context) {
     }
 
     fun prepareQr(): JSONObject {
+        cookies.clear()
         val ua = userAgent(); val locale = "zh_CN"
         val serviceUrl = "https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=mijia&_locale=$locale"
         val serviceRequest = Request.Builder().url(serviceUrl).header("User-Agent", ua).header("Cookie", "deviceId=${deviceId()};pass_o=${passO()};uLocale=$locale;").build()
-        val serviceText = http.newCall(serviceRequest).execute().use { it.body?.string() ?: error("登录服务无响应") }.replace("&&&START&&&", "")
+        val serviceText = http.newCall(serviceRequest).execute().use { response ->
+            if (!response.isSuccessful) error("登录服务 HTTP ${response.code}")
+            response.body?.string() ?: error("登录服务无响应")
+        }.replace("&&&START&&&", "")
         val service = JSONObject(serviceText)
         val location = service.optString("location").orEmpty()
         require(location.isNotBlank()) { service.optString("desc").orEmpty().ifBlank { "无法取得登录地址" } }
         val params = location.substringAfter("?", "").split("&").filter { it.contains("=") }.joinToString("&")
         val qrUrl = "https://account.xiaomi.com/longPolling/loginUrl?$params&theme=&bizDeviceType=&_hasLogo=false&_qrsize=240&_dc=${System.currentTimeMillis()}"
-        val qrText = http.newCall(Request.Builder().url(qrUrl).header("User-Agent", ua).build()).execute().use { it.body?.string() ?: error("二维码服务无响应") }.replace("&&&START&&&", "")
+        val qrText = http.newCall(Request.Builder().url(qrUrl).header("User-Agent", ua).build()).execute().use { response ->
+            if (!response.isSuccessful) error("二维码服务 HTTP ${response.code}")
+            response.body?.string() ?: error("二维码服务无响应")
+        }.replace("&&&START&&&", "")
         val result = JSONObject(qrText)
         val loginUrl = result.optString("loginUrl").orEmpty()
         require(loginUrl.isNotBlank()) { "二维码登录链接为空" }
@@ -55,16 +76,30 @@ class MijiaLogin(context: Context) {
         val lp = loginData.optString("lp").orEmpty()
         require(lp.isNotBlank()) { "二维码登录地址无效" }
         val ua = prefs.getString("login_ua", null).orEmpty().ifBlank { "Android-MijiaAPI" }
-        val text = http.newCall(Request.Builder().url(lp).header("User-Agent", ua).build()).execute().use { it.body?.string() ?: error("扫码轮询无响应") }.replace("&&&START&&&", "")
+        val text = try {
+            http.newCall(Request.Builder().url(lp).header("User-Agent", ua).build()).execute().use { response ->
+                if (!response.isSuccessful) error("扫码轮询 HTTP ${response.code}")
+                response.body?.string() ?: error("扫码轮询无响应")
+            }.replace("&&&START&&&", "")
+        } catch (e: java.net.SocketTimeoutException) {
+            error("扫码等待超时，请确认米家 App 已确认登录；如果二维码已过期，请重新生成")
+        }
         val result = JSONObject(text)
         require(result.optInt("code", 0) == 0) { result.optString("desc").orEmpty().ifBlank { "扫码未完成或二维码已过期" } }
         val location = result.optString("location").orEmpty()
         require(location.isNotBlank()) { "登录回调地址为空" }
-        http.newCall(Request.Builder().url(location).header("User-Agent", ua).build()).execute().close()
-        val auth = JSONObject(); listOf("psecurity", "nonce", "ssecurity", "passToken", "userId", "cUserId").forEach { key -> auth.put(key, result.optString(key)) }
-        val allCookies = cookies.values.flatten(); val serviceToken = allCookies.firstOrNull { it.name == "serviceToken" }?.value ?: allCookies.firstOrNull { it.name == "yetAnotherServiceToken" }?.value ?: ""
-        require(serviceToken.isNotBlank()) { "登录成功但未取得 serviceToken，请重新扫码" }
+        http.newCall(Request.Builder().url(location).header("User-Agent", ua).build()).execute().use { response ->
+            if (!response.isSuccessful) error("登录回调 HTTP ${response.code}")
+        }
+        val auth = JSONObject()
+        listOf("psecurity", "nonce", "ssecurity", "passToken", "userId", "cUserId").forEach { key -> auth.put(key, result.optString(key)) }
+        val allCookies = cookies.values.flatten()
+        val serviceToken = allCookies.firstOrNull { it.name == "serviceToken" }?.value
+            ?: allCookies.firstOrNull { it.name == "yetAnotherServiceToken" }?.value.orEmpty()
+        require(serviceToken.isNotBlank()) { "扫码已完成，但未取得 serviceToken；请重新生成二维码后再试" }
         auth.put("serviceToken", serviceToken); auth.put("ua", ua); auth.put("deviceId", deviceId()); auth.put("pass_o", passO())
-        api.saveAuth(auth); prefs.edit().remove("pending_login").apply(); return auth
+        api.saveAuth(auth)
+        prefs.edit().remove("pending_login").remove("login_ua").apply()
+        return auth
     }
 }
